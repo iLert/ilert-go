@@ -1,5 +1,13 @@
 # Changelog
 
+## 23.12.2026, Version 4.4.0
+
+- keep integration keys out of errors and logs. `PingHeartbeat`, `CreateSingleSeries`, `CreateMultipleSeries` and `CreateEvent` with a key in `CreateEventInput.URL` send the key in the URL. When such a request failed, the whole key was in the returned error, and in the lines that the HTTP client writes to stderr for every failed attempt. It was also in the error when an error page repeated the URL, and in the debug output. It is now replaced by `[REDACTED]`, also in the `URL` of a `*url.Error`, and `errors.Is` and `errors.As` work as before. Logs written by earlier versions can still contain keys [#89](https://github.com/iLert/ilert-go/pull/89)
+- require Go 1.26, the oldest supported version. Before, it was Go 1.20 [#89](https://github.com/iLert/ilert-go/pull/89)
+- update the HTTP client resty from 2.7.0 to 2.17.2 and `golang.org/x/net` to 0.65.0, which has no known vulnerabilities. ilert-go did not use the vulnerable code of the old version [#89](https://github.com/iLert/ilert-go/pull/89)
+- with the new resty, a failed attempt is logged as `WARN RESTY` instead of `ERROR RESTY`, and an `ERROR RESTY` line follows when the last attempt failed. The debug output now also has the requests that got no response, and the cookies that are sent. The requests and results of all operations stay the same, apart from the version in the `User-Agent` [#89](https://github.com/iLert/ilert-go/pull/89)
+- fix a panic on the first retry when a wait time in `WithRetry` is 0 [#89](https://github.com/iLert/ilert-go/pull/89)
+
 ## 23.11.2026, Version 4.3.0
 
 - add agents: `CreateAgent`, `GetAgent`, `GetAgents`, `SearchAgent`, `UpdateAgent` and `DeleteAgent`, with the `Agent`, `AgentMcpServer`, `AgentMcpServerCredentials`, `AgentMcpTool`, `AgentMcpToolInputOverwrite`, `AgentMcpToolInputValues` and `AgentRcaPolicy` types and the `AgentStatus`, `AgentAutonomyLevel`, `AgentRcaPolicyType` and `AgentMcpToolInputType` constants. Agents are early access: the operations call `/api/beta/agents` and send the `ilert-beta` header the API requires there, and it may change or be removed while it is in early access [#87](https://github.com/iLert/ilert-go/pull/87)

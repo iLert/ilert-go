@@ -295,7 +295,7 @@ type captureLogger struct {
 func (l *captureLogger) write(format string, v ...interface{}) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.buf.WriteString(fmt.Sprintf(format, v...))
+	_, _ = fmt.Fprintf(&l.buf, format, v...)
 }
 func (l *captureLogger) Errorf(format string, v ...interface{}) { l.write(format, v...) }
 func (l *captureLogger) Warnf(format string, v ...interface{})  { l.write(format, v...) }
@@ -331,5 +331,72 @@ func TestDebugMasksAuthorization(t *testing.T) {
 	}
 	if !strings.Contains(out, "[REDACTED]") {
 		t.Errorf("expected Authorization to be redacted in debug output")
+	}
+}
+
+// TestRequestsWithoutBodyHaveLengthZero verifies that requests without a body are sent with
+// Content-Length: 0 and not chunked, which some servers and proxies reject, also after a
+// redirect.
+func TestRequestsWithoutBodyHaveLengthZero(t *testing.T) {
+	for _, http2 := range []bool{false, true} {
+		var got []*http.Request
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got = append(got, r)
+			if r.URL.Path != "/moved" {
+				http.Redirect(w, r, "/moved", http.StatusTemporaryRedirect)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		srv.EnableHTTP2 = http2
+		srv.StartTLS()
+		c := NewClient(WithAPIEndpoint(srv.URL))
+		c.httpClient.SetTransport(srv.Client().Transport)
+
+		for method, call := range map[string]func() error{
+			http.MethodPut: func() error {
+				_, err := c.AcceptAlert(&AcceptAlertInput{AlertID: Int64(1)})
+				return err
+			},
+			http.MethodPost: func() error {
+				_, err := c.PingHeartbeat(&PingHeartbeatInput{APIKey: String("key"), Method: String(HeartbeatMethods.POST)})
+				return err
+			},
+			http.MethodDelete: func() error {
+				_, err := c.DeleteTeam(&DeleteTeamInput{TeamID: Int64(1)})
+				return err
+			},
+		} {
+			got = nil
+			if err := call(); len(got) != 2 {
+				t.Fatalf("%s: expected 2 requests, got %d, error %v", method, len(got), err)
+			}
+			for _, r := range got {
+				if r.Method != method || (r.ProtoMajor == 2) != http2 {
+					t.Fatalf("expected a %s request with HTTP/2=%t, got %+v", method, http2, r)
+				}
+				if r.ContentLength != 0 || len(r.TransferEncoding) > 0 {
+					t.Errorf("%s %s %s: got the length %d and transfer encoding %v, want a length of 0", r.Proto, method, r.URL.Path, r.ContentLength, r.TransferEncoding)
+				}
+			}
+		}
+		srv.Close()
+	}
+}
+
+// TestRetryWithoutWait verifies that a wait time of 0 is accepted. It made the first retry
+// panic in resty 2.7.0.
+func TestRetryWithoutWait(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	_, err := NewClient(WithAPIEndpoint(srv.URL), WithRetry(2, 0, 0)).GetCurrentUser()
+	if got := atomic.LoadInt32(&calls); err == nil || got != 3 {
+		t.Errorf("expected an error after 3 requests, got %d requests and the error %v", got, err)
 	}
 }
