@@ -182,7 +182,7 @@ func (c *Client) CreateEventFlow(input *CreateEventFlowInput) (*CreateEventFlowO
 		return nil, errors.New("event flow input is required")
 	}
 
-	resp, err := c.httpClient.R().SetBody(input.EventFlow).Post(fmt.Sprintf("%s", apiRoutes.eventFlows))
+	resp, err := c.httpClient.R().SetBody(input.EventFlow).Post(apiRoutes.eventFlows)
 	if err != nil {
 		return nil, err
 	}

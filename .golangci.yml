@@ -1,0 +1,15 @@
+version: "2"
+
+linters:
+  default: standard
+  exclusions:
+    rules:
+      # The exported error types embed error. Removing it would change the API.
+      - path: ^client\.go$
+        linters:
+          - unused
+        text: ^field error is unused$
+
+formatters:
+  enable:
+    - gofmt

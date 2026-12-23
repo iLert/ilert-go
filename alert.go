@@ -400,9 +400,10 @@ func (c *Client) GetAlertResponder(input *GetAlertResponderInput) (*GetAlertResp
 
 	q := url.Values{}
 	if input.Language != nil {
-		if *input.Language == "en" {
+		switch *input.Language {
+		case "en":
 			q.Add("lng", "en")
-		} else if *input.Language == "de" {
+		case "de":
 			q.Add("lng", "de")
 		}
 	}
@@ -584,9 +585,10 @@ func (c *Client) GetAlertLogEntries(input *GetAlertLogEntriesInput) (*GetAlertLo
 
 	q := url.Values{}
 	if input.Language != nil {
-		if *input.Language == "en" {
+		switch *input.Language {
+		case "en":
 			q.Add("lng", "en")
-		} else if *input.Language == "de" {
+		case "de":
 			q.Add("lng", "de")
 		}
 	}

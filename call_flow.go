@@ -415,7 +415,7 @@ func (c *Client) CreateCallFlow(input *CreateCallFlowInput) (*CreateCallFlowOutp
 		return nil, errors.New("call flow input is required")
 	}
 
-	resp, err := c.httpClient.R().SetBody(input.CallFlow).Post(fmt.Sprintf("%s", apiRoutes.callFlows))
+	resp, err := c.httpClient.R().SetBody(input.CallFlow).Post(apiRoutes.callFlows)
 	if err != nil {
 		return nil, err
 	}
