@@ -1,0 +1,137 @@
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, as in version.go but without the v (for example 4.4.0)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release
+  queue: max
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Check the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the branch, version.go, CHANGELOG.md and the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::Releases are made from $DEFAULT_BRANCH, not from $GITHUB_REF_NAME."
+            exit 1
+          fi
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::$VERSION is not a version (MAJOR.MINOR.PATCH, without a v)."
+            exit 1
+          fi
+          module="$(sed -n 's/^module //p' go.mod)"
+          if [[ "$module" != */"v${VERSION%%.*}" ]]; then
+            echo "::error::go.mod has the module $module, which cannot have version $VERSION."
+            exit 1
+          fi
+          constant="$(sed -n 's/^const Version = "\(.*\)"$/\1/p' version.go)"
+          if [ "$constant" != "v$VERSION" ]; then
+            echo "::error::version.go has version $constant, not v$VERSION."
+            exit 1
+          fi
+          entry="$(sed -n '/^## /{p;q;}' CHANGELOG.md)"
+          if [[ ! "$entry " =~ ^"## "[0-9]{2}\.[0-9]{2}\.[0-9]{4}", Version $VERSION " ]]; then
+            echo "::error::The first entry in CHANGELOG.md is not for version $VERSION: $entry"
+            exit 1
+          fi
+          if output="$(gh api "repos/$REPO/git/ref/tags/v$VERSION" 2>&1)"; then
+            echo "::error::Tag v$VERSION exists already."
+            exit 1
+          fi
+          if ! grep -q 'HTTP 404' <<< "$output"; then
+            echo "$output"
+            echo "::error::Could not check whether tag v$VERSION exists."
+            exit 1
+          fi
+          # The Go module proxy keeps a version after its tag is deleted, so it cannot be used again.
+          # This reads the list, as asking for a version before its tag exists can hide it for 30 minutes.
+          if output="$(curl --fail --silent --show-error --retry 3 "https://proxy.golang.org/github.com/i!lert/ilert-go/v${VERSION%%.*}/@v/list" 2>&1)"; then
+            if grep -Fqx "v$VERSION" <<< "$output"; then
+              echo "::error::v$VERSION was published before. Release a new version."
+              exit 1
+            fi
+          elif ! grep -q 'error: 404' <<< "$output"; then
+            echo "$output"
+            echo "::error::Could not check whether v$VERSION was published before."
+            exit 1
+          fi
+
+  ci:
+    name: CI
+    needs: check
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+
+  release:
+    name: Tag and create the GitHub release
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Create the tag and the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ inputs.version }}
+        run: |
+          # gh uses a tag that was created since the check, whatever commit it is on.
+          if commit="$(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha 2> /dev/null)" && [ "$commit" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $TAG exists on commit $commit, but this run tested $GITHUB_SHA."
+            exit 1
+          fi
+          # gh release view also finds a draft release by the tag it would get when published.
+          if draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null)"; then
+            if [ "$draft" = true ]; then
+              echo "::error::A draft release for $TAG exists. Delete it, then use Re-run failed jobs: this job creates the tag and the release."
+              exit 1
+            fi
+            echo "Release $TAG exists already, leaving it unchanged."
+            exit 0
+          fi
+          # "Latest" stays on the highest version, so a fix for an older line does not take it.
+          tags="$(gh api --paginate "repos/$GH_REPO/git/matching-refs/tags/v" --jq '.[].ref | ltrimstr("refs/tags/")')"
+          newest="$(printf '%s\n' "$tags" "$TAG" | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)"
+          latest=false
+          if [ "$newest" = "$TAG" ]; then
+            latest=true
+          fi
+          gh release create "$TAG" --target "$GITHUB_SHA" --generate-notes --title "$TAG" --latest="$latest"
+
+      - name: Make the version available on the Go module proxy
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          # https://go.dev/doc/modules/publishing
+          if ! curl --fail --silent --show-error --retry 5 --retry-all-errors "https://proxy.golang.org/github.com/i!lert/ilert-go/v${VERSION%%.*}/@v/v$VERSION.info"; then
+            echo "::warning::v$VERSION is released, but the Go module proxy does not have it yet. It gets it when the version is first used."
+          fi
