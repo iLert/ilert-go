@@ -3,6 +3,7 @@ package ilert
 import (
 	"errors"
 	"fmt"
+	"net/http"
 )
 
 // SingleSeries definition https://api.ilert.com/api-docs/#tag/Series
@@ -32,7 +33,8 @@ func (c *Client) CreateSingleSeries(input *CreateSingleSeriesInput) error {
 		return errors.New("metric integration key is required")
 	}
 
-	resp, err := c.httpClient.R().SetBody(input.Series).Post(fmt.Sprintf("%s/%s", apiRoutes.series, *input.MetricKey))
+	url := fmt.Sprintf("%s/%s", apiRoutes.series, *input.MetricKey)
+	resp, err := c.sendWithKeys(http.MethodPost, url, input.Series, newIntegrationKeys(*input.MetricKey))
 	if err != nil {
 		return err
 	}
@@ -59,7 +61,8 @@ func (c *Client) CreateMultipleSeries(input *CreateMultipleSeriesInput) error {
 		return errors.New("metric integration key is required")
 	}
 
-	resp, err := c.httpClient.R().SetBody(input.Series).Post(fmt.Sprintf("%s/%s", apiRoutes.series, *input.MetricKey))
+	url := fmt.Sprintf("%s/%s", apiRoutes.series, *input.MetricKey)
+	resp, err := c.sendWithKeys(http.MethodPost, url, input.Series, newIntegrationKeys(*input.MetricKey))
 	if err != nil {
 		return err
 	}

@@ -27,6 +27,7 @@ const (
 type Client struct {
 	apiEndpoint string
 	httpClient  *resty.Client
+	stderr      *log.Logger // for the requests that httpClient's own logger is not used for
 	earlyAccess map[string]bool
 }
 
@@ -165,7 +166,7 @@ func describeResponse(r *resty.Response) string {
 	if snippet := bodySnippet(r); snippet != "" {
 		parts = append(parts, fmt.Sprintf("body=%q", snippet))
 	}
-	return strings.Join(parts, " ")
+	return integrationKeysOf(r.Request).redactCut(strings.Join(parts, " "))
 }
 
 // responseRequestID extracts the most relevant correlation id from the common
@@ -246,6 +247,7 @@ func debugEnabled(v *string) bool {
 func NewClient(options ...ClientOptions) *Client {
 	c := Client{
 		apiEndpoint: apiEndpoint,
+		stderr:      log.New(os.Stderr, "", log.Ldate|log.Lmicroseconds),
 	}
 
 	c.httpClient = resty.New()
@@ -260,13 +262,24 @@ func NewClient(options ...ClientOptions) *Client {
 		SetRetryMaxWaitTime(5 * time.Second).
 		AddRetryCondition(retryCondition)
 
+	// Without a body, a request has the length 0. Since v2.17.0, resty hides that from
+	// net/http, which would then send "Transfer-Encoding: chunked" instead of
+	// "Content-Length: 0". Every body of this client is encoded up front, so its length
+	// is always known.
+	c.httpClient.SetPreRequestHook(func(_ *resty.Client, r *http.Request) error {
+		if r.ContentLength == 0 {
+			r.Body, r.GetBody = nil, nil
+		}
+		return nil
+	})
+
 	// Mask the Authorization header before resty's debug logger ever writes a
 	// request, so enabling debug never prints the bearer token or basic-auth
 	// credentials. Registered unconditionally; it only runs while debug logging
 	// is active.
 	c.httpClient.OnRequestLog(func(rl *resty.RequestLog) error {
 		if rl.Header.Get("Authorization") != "" {
-			rl.Header.Set("Authorization", "[REDACTED]")
+			rl.Header.Set("Authorization", redacted)
 		}
 		return nil
 	})
@@ -285,7 +298,8 @@ func NewClient(options ...ClientOptions) *Client {
 	// returned error already carries the same detail once per call.
 	c.httpClient.OnError(func(req *resty.Request, err error) {
 		if c.httpClient.Debug {
-			log.Printf("[ilert-go] %s %s failed: %s", req.Method, req.URL, classifyTransportError(err))
+			keys := integrationKeysOf(req)
+			log.Printf("[ilert-go] %s %s failed: %s", req.Method, keys.redact(req.URL), keys.redact(classifyTransportError(err)))
 		}
 	})
 
@@ -349,7 +363,8 @@ func WithUserAgent(agent string) ClientOptions {
 // what is really happening on the wire, e.g. that a 403 was returned by a WAF
 // or proxy and not by the ilert API. It can also be toggled with ILERT_DEBUG.
 //
-// The Authorization header is masked in the debug output, but other potentially
+// The Authorization header and the integration key that events, heartbeats and
+// metric series are sent with are masked in the debug output, but other potentially
 // sensitive data (request and response bodies, cookies, custom headers) is
 // printed verbatim. Only enable debug in trusted environments and avoid
 // committing the resulting logs.
@@ -431,7 +446,8 @@ func getGenericAPIError(response *resty.Response, expectedStatusCode ...int) err
 		status = out.Status
 	}
 
-	code, message := out.Code, out.Message
+	keys := integrationKeysOf(response.Request)
+	code, message := keys.redactCut(out.Code), keys.redactCut(out.Message)
 	if !isJSON {
 		// Preserve every available clue (status, server, request-id, body) so
 		// the caller can tell what actually happened instead of seeing a bare

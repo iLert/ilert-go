@@ -3,6 +3,7 @@ package ilert
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 )
 
 // EventComment represents a comment in an event
@@ -109,7 +110,7 @@ func (c *Client) CreateEvent(input *CreateEventInput) (*CreateEventOutput, error
 	if input.URL != nil && *input.URL != "" {
 		url = *input.URL
 	}
-	resp, err := c.httpClient.R().SetBody(input.Event).Post(url)
+	resp, err := c.sendWithKeys(http.MethodPost, url, input.Event, eventKeys(input.Event.APIKey, url))
 	if err != nil {
 		return nil, err
 	}
